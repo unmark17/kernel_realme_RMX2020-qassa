@@ -1,0 +1,109 @@
+name: Build Helios-G70 Kernel (RMX2020)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            bc bison flex cpio zip xz-utils curl git \
+            libssl-dev libelf-dev libncurses5 libtinfo5 \
+            python-is-python3 kmod lz4
+
+      - name: Download AOSP Clang r416183b & LineageOS GCC 4.9 binutils
+        run: |
+          mkdir -p tc/clang
+          curl -sL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master-kernel-build-2021/clang-r416183b.tar.gz" | tar -xz -C tc/clang
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 tc/gcc64
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 tc/gcc32
+          tc/clang/bin/clang --version
+
+      - name: Compile RMX2020_defconfig
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER="Helios"
+          export KBUILD_BUILD_HOST="RMX2020"
+          export PATH="${PWD}/tc/clang/bin:${PWD}/tc/gcc64/bin:${PWD}/tc/gcc32/bin:${PATH}"
+
+          make O=out ARCH=arm64 RMX2020_defconfig
+          echo "=== Verifying key Kconfig options ==="
+          grep -E "^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_COMPAT_VDSO)" out/.config || true
+
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-android- \
+            CROSS_COMPILE_ARM32=arm-linux-androideabi- \
+            CONFIG_NO_ERROR_ON_MISMATCH=y
+
+          echo "=== Build outputs ==="
+          ls -lh out/arch/arm64/boot/
+          echo "Kernel release: $(cat out/include/config/kernel.release)"
+          strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
+          test -f out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Package flashable AnyKernel3 ZIP
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --branch RMX2020 https://github.com/unmark17/AK3.git ak3
+          cat <<'EOF' > ak3/anykernel.sh
+          # AnyKernel3 Ramdisk Mod Script
+          # osm0sis @ xda-developers
+
+          ## AnyKernel setup
+          properties() { '
+          kernel.string=Helios-G70 (4.14.307) for Realme C3 / Narzo 10A (RMX2020/RMX2027)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=rmx2020
+          device.name2=RMX2020
+          device.name3=RMX2027
+          device.name4=RMX2191
+          device.name5=RMX3171
+          device.name6=RMX2193
+          supported.versions=
+          supported.patchlevels=
+          '; }
+
+          block=/dev/block/by-name/boot;
+          is_slot_device=0;
+          ramdisk_compression=auto;
+
+          . tools/ak3-core.sh;
+
+          set_perm_recursive 0 0 755 644 $ramdisk/*;
+          set_perm_recursive 0 0 750 750 $ramdisk/init* $ramdisk/sbin;
+
+          dump_boot;
+          write_boot;
+          EOF
+
+          cp out/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
+          rm -rf ak3/.git ak3/README.md
+          ZIP_NAME="Helios-G70-RMX2020-$(date -u +%Y%m%d).zip"
+          (cd ak3 && zip -r9 "../${ZIP_NAME}" *)
+          ls -lh "${ZIP_NAME}"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload AnyKernel3 ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Helios-G70-RMX2020-AnyKernel3
+          path: ${{ env.ZIP_NAME }}
+          retention-days: 30
