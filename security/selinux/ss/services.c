@@ -89,7 +89,11 @@ int selinux_policycap_alwaysnetwork;
 int selinux_policycap_cgroupseclabel;
 int selinux_policycap_nnp_nosuid_transition;
 
+#ifdef CONFIG_KSU
+DEFINE_RWLOCK(policy_rwlock);
+#else
 static DEFINE_RWLOCK(policy_rwlock);
+#endif
 
 static struct sidtab sidtab;
 struct policydb policydb;
